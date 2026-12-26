@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomInt } from 'node:crypto';
 import { payout } from './game.js';
 
 export const START_BALANCE = 1000;
@@ -6,6 +7,22 @@ export const DAILY_AMOUNT = 500;
 // There is no limit on adding coins short of the largest whole number JavaScript counts exactly.
 export const MAX_COINS = Number.MAX_SAFE_INTEGER;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const FISH_WAIT_MS = 60_000;
+export const STEAL_WAIT_MS = 10 * 60_000;
+export const BLESS_WAIT_MS = 60 * 60_000;
+export const BLESS_MS = 10 * 60_000; // how long a blessing lasts
+export const STEAL_PERCENT = 40;
+export const BLESSED_STEAL_PERCENT = 60;
+export const STEAL_MINIMUM = 100; // both sides need this much in their wallet
+// Out of 100 casts. Coins are drawn between min and max.
+const CATCHES = [
+  { chance: 15, name: '🥾 an old boot', min: 0, max: 0 },
+  { chance: 50, name: '🐟 a small fish', min: 20, max: 60 },
+  { chance: 25, name: '🐠 a big fish', min: 80, max: 150 },
+  { chance: 9, name: '🐡 a rare fish', min: 200, max: 400 },
+  { chance: 1, name: '💎 a sunken treasure', min: 2000, max: 2000 },
+];
 
 export function openStore(path) {
   const db = new DatabaseSync(path);
@@ -24,6 +41,10 @@ export function openStore(path) {
       round TEXT NOT NULL, user TEXT NOT NULL,
       symbol TEXT NOT NULL, amount INTEGER NOT NULL,
       PRIMARY KEY (round, user, symbol)
+    );
+    CREATE TABLE IF NOT EXISTS cooldowns (
+      user TEXT NOT NULL, action TEXT NOT NULL, at INTEGER NOT NULL,
+      PRIMARY KEY (user, action)
     );
   `);
 
@@ -74,6 +95,12 @@ export function openStore(path) {
       db.prepare(`UPDATE players SET ${from} = ${from} - ?, ${to} = ${to} + ? WHERE user = ?`).run(amount, amount, user);
       return true;
     });
+
+  const lastUsed = (user, action) =>
+    db.prepare('SELECT at FROM cooldowns WHERE user = ? AND action = ?').get(user, action)?.at ?? 0;
+  const used = (user, action, now) =>
+    db.prepare('INSERT OR REPLACE INTO cooldowns (user, action, at) VALUES (?, ?, ?)').run(user, action, now);
+  const blessed = (user, now) => now - lastUsed(user, 'bless') < BLESS_MS;
 
   const refund = (where, ...args) =>
     tx(() => {
@@ -152,6 +179,51 @@ export function openStore(path) {
         credit(user, DAILY_AMOUNT);
         db.prepare('UPDATE players SET last_daily = ? WHERE user = ?').run(now, user);
         return { claimed: true, balance: player(user).balance };
+      }),
+
+    blessed: (user, now = Date.now()) => blessed(user, now),
+
+    bless: (user, now = Date.now()) =>
+      tx(() => {
+        const nextAt = lastUsed(user, 'bless') + BLESS_WAIT_MS;
+        if (now < nextAt) return { ok: false, nextAt };
+        used(user, 'bless', now);
+        return { ok: true, until: now + BLESS_MS };
+      }),
+
+    fish: (user, now = Date.now(), random = randomInt) =>
+      tx(() => {
+        const nextAt = lastUsed(user, 'fish') + FISH_WAIT_MS;
+        if (now < nextAt) return { ok: false, nextAt };
+        player(user);
+        used(user, 'fish', now);
+        let roll = random(100);
+        const found = CATCHES.find((c) => (roll -= c.chance) < 0);
+        const double = blessed(user, now);
+        const amount = (found.min + random(found.max - found.min + 1)) * (double ? 2 : 1);
+        credit(user, amount);
+        return { ok: true, name: found.name, amount, blessed: double, balance: player(user).balance };
+      }),
+
+    // Only wallets can be robbed. A thief who is caught pays the victim what they tried to take.
+    steal: (thief, victim, now = Date.now(), random = randomInt) =>
+      tx(() => {
+        // Looking someone up must not create them, or robbing strangers would make new coins.
+        const target = db.prepare('SELECT balance FROM players WHERE user = ?').get(victim);
+        if (!target || target.balance < STEAL_MINIMUM) return { status: 'poorVictim' };
+        const { balance } = player(thief);
+        if (balance < STEAL_MINIMUM) return { status: 'poorThief' };
+        const nextAt = lastUsed(thief, 'steal') + STEAL_WAIT_MS;
+        if (now < nextAt) return { status: 'wait', nextAt };
+        used(thief, 'steal', now);
+        // Between 10% and 30% of the victim's wallet.
+        const loot = Math.floor(target.balance / 100 * (10 + random(21)));
+        const caught = random(100) >= (blessed(thief, now) ? BLESSED_STEAL_PERCENT : STEAL_PERCENT);
+        const amount = caught ? Math.min(loot, balance) : loot;
+        const [from, to] = caught ? [thief, victim] : [victim, thief];
+        credit(from, -amount);
+        credit(to, amount);
+        return { status: caught ? 'caught' : 'stole', amount, balance: player(thief).balance };
       }),
 
     leaderboard: () => db.prepare('SELECT user, balance + bank AS balance FROM players ORDER BY balance + bank DESC LIMIT 10').all(),

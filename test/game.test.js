@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { payout, rollDice } from '../src/game.js';
+import { payout, rollDice, rollFor } from '../src/game.js';
 import { openStore } from '../src/store.js';
 import { createBot, commands } from '../src/bot.js';
 import { uploadEmojis } from '../src/images.js';
@@ -16,7 +16,7 @@ test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['fish', 'fish', 'crab']), 30);
   assert.equal(payout('fish', 10, ['fish', 'fish', 'fish']), 40);
   assert.equal(rollDice().length, 3);
-  assert.equal(commands.length, 10);
+  assert.equal(commands.length, 13);
 });
 
 function fake(user, extra) {
@@ -260,4 +260,40 @@ test('bank: deposit and withdraw with k commands, counted on the leaderboard', a
   const before = a.sent.length;
   await a.say('kwith you later');
   assert.equal(a.sent.length, before);
+});
+
+test('your symbol shows 45% of the time', () => {
+  let wins = 0;
+  for (let n = 0; n < 100_000; n++) wins += rollFor('crab').includes('crab');
+  assert.ok(Math.abs(wins / 100_000 - 0.45) < 0.01);
+});
+
+test('fishing, blessing and stealing', async () => {
+  const store = openStore(':memory:');
+  const now = 1_000_000_000;
+  const lowest = () => 0; // an old boot, 10% loot, never caught
+  const highest = (n) => n - 1; // treasure, 30% loot, caught
+
+  assert.equal(store.fish('u', now, highest).amount, 2000);
+  assert.equal(store.fish('u', now + 1000).ok, false);
+  assert.equal(store.bless('u', now).ok, true);
+  assert.equal(store.bless('u', now + 1000).ok, false);
+  assert.equal(store.fish('u', now + 60_000, highest).amount, 4000);
+  assert.equal(store.blessed('u', now + 600_000), false);
+
+  assert.equal(store.steal('t', 'stranger', now).status, 'poorVictim');
+  store.balance('v');
+  assert.deepEqual(store.steal('t', 'v', now, lowest), { status: 'stole', amount: 100, balance: 1100 });
+  assert.equal(store.steal('t', 'v', now + 1000).status, 'wait');
+  assert.deepEqual(store.steal('t', 'v', now + 600_000, highest), { status: 'caught', amount: 270, balance: 830 });
+  assert.equal(store.balance('v'), 1170);
+  store.deposit('v', 1100);
+  assert.equal(store.steal('t', 'v', now + 1_200_000).status, 'poorVictim');
+
+  const a = chat(createBot(store), '7');
+  for (const [say, reply] of [['kfishing', /caught/], ['kbless', /blessed/], ['ksteal <@42>', /less than/],
+    ['ksteal <@7>', /yourself/], ['ksteal', /Use `ksteal/]]) {
+    await a.say(say);
+    assert.match(a.sent.at(-1), reply);
+  }
 });

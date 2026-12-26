@@ -1,6 +1,6 @@
 // Text commands such as `kbal` and `kjak 100`. The slash commands work alongside them.
-const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway', dep: 'deposit', deposit: 'deposit', with: 'withdraw', withdraw: 'withdraw' };
-const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give|deposit|dep|withdraw|with)(?![a-z])(.*)$/is;
+const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway', dep: 'deposit', deposit: 'deposit', with: 'withdraw', withdraw: 'withdraw', steal: 'steal', fish: 'fish', fishing: 'fish', bless: 'bless' };
+const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give|deposit|dep|withdraw|with|steal|fishing|fish|bless)(?![a-z])(.*)$/is;
 const AMOUNT = /^#?(\d{1,16})$/;
 
 export const USAGE = {
@@ -9,6 +9,7 @@ export const USAGE = {
   give: 'Use `kgive @player 500`.',
   deposit: 'Use `kdep 500`.',
   withdraw: 'Use `kwith 500`.',
+  steal: 'Use `ksteal @player`.',
   giveaway: 'Use `kgiveaway 500` or `kgiveaway 500 10` (prize, then minutes).',
 };
 
@@ -36,6 +37,10 @@ export function parsePrefix(content) {
     const minutes = args[1] === undefined ? undefined : Number(/^(\d{1,4})m?$/i.exec(args[1])?.[1]);
     const valid = args.length <= 2 && amount > 0 && (minutes === undefined || minutes > 0);
     return valid ? { name, amount, minutes } : { usage: USAGE[name] };
+  }
+  if (name === 'steal') {
+    const player = /^<@!?(\d+)>$/.exec(args[0] ?? '')?.[1];
+    return args.length === 1 && player ? { name, player } : { usage: USAGE[name] };
   }
   if (name === 'addmoney' || name === 'give') {
     const player = /^<@!?(\d+)>$/.exec(args[0] ?? '')?.[1];

@@ -4,11 +4,13 @@ import {
 } from 'discord.js';
 import { randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { SYMBOLS, rollDice } from './game.js';
+import { SYMBOLS, WIN_PERCENT, rollFor } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { leaderboardImage } from './leaderboard.js';
 import { parsePrefix } from './prefix.js';
-import { DAILY_AMOUNT, MAX_COINS } from './store.js';
+import {
+  BLESSED_STEAL_PERCENT, BLESS_MS, BLESS_WAIT_MS, DAILY_AMOUNT, MAX_COINS, STEAL_MINIMUM, STEAL_PERCENT,
+} from './store.js';
 
 const GIVEAWAY_MINUTES = 5;
 const MAX_GIVEAWAY_MINUTES = 1440;
@@ -21,6 +23,8 @@ export const commands = [
   ['daily', `Claim ${DAILY_AMOUNT} free coins every 24 hours`],
   ['leaderboard', 'Richest players everywhere'],
   ['rules', 'How to play Kla Klok'],
+  ['fish', 'Go fishing for coins, once a minute'],
+  ['bless', 'Get a blessing: better fishing and stealing'],
 ].map(([name, description]) =>
   new SlashCommandBuilder().setName(name).setDescription(description)
     .setContexts(InteractionContextType.Guild).toJSON(),
@@ -43,6 +47,10 @@ commands.push(
     .addIntegerOption((o) => o.setName('amount').setDescription('Prize, paid from your coins').setMinValue(1).setRequired(true))
     .addIntegerOption((o) => o.setName('minutes').setDescription(`How long people can join (default ${GIVEAWAY_MINUTES})`)
       .setMinValue(1).setMaxValue(MAX_GIVEAWAY_MINUTES))
+    .toJSON(),
+  new SlashCommandBuilder().setName('steal').setDescription("Try to rob a player's wallet")
+    .setContexts(InteractionContextType.Guild)
+    .addUserOption((o) => o.setName('player').setDescription('Who to rob').setRequired(true))
     .toJSON(),
   ...[['deposit', 'Move coins into your bank'], ['withdraw', 'Take coins out of your bank']].map(([name, description]) =>
     new SlashCommandBuilder().setName(name).setDescription(description)
@@ -84,7 +92,7 @@ const cards = (containers, files = []) => ({
 });
 
 export function createBot(store, {
-  tableMs = 60_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {}, isOwner = () => false,
+  tableMs = 60_000, spinMs = SPIN_MS + 1_000, roll = rollFor, icons = {}, isOwner = () => false,
   pick = (list) => list[randomInt(list.length)],
 } = {}) {
   const rounds = new Map(); // round id -> table waiting for its player to pick
@@ -146,13 +154,13 @@ export function createBot(store, {
     }
     close(round); // before any await, so a second tap can't bet again
     await i.deferUpdate().catch(console.error);
-    return spin(round);
+    return spin(round, symbol);
   }
 
-  async function spin(round) {
+  async function spin(round, chosen) {
     try {
       // Settle before any network call, so a Discord error can't strand coins.
-      const dice = roll();
+      const dice = roll(chosen);
       const [result] = store.settle(round.id, dice);
       const show = (containers, files) => round.command.editReply(cards(containers, files));
       const reels = async (draw, name) => ({ attachment: await draw(dice), name });
@@ -334,6 +342,52 @@ export function createBot(store, {
           { name: '🏦 Bank', value: coins(store.bank(user.id)), inline: true },
         )));
       }
+      case 'fish': {
+        const r = store.fish(user.id);
+        if (!r.ok) return i.reply(ephemeral(`The fish are hiding. Cast again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        return i.reply({
+          embeds: [note(
+            `<@${user.id}> caught ${r.name} worth **${coins(r.amount)}** coins.` +
+            `${r.blessed ? '\n✨ Doubled by your blessing.' : ''}\nWallet: **${coins(r.balance)}**`,
+            r.amount ? GREEN : GOLD,
+          ).setTitle('🎣 Fishing')],
+          allowedMentions: { parse: [] },
+        });
+      }
+      case 'bless': {
+        const r = store.bless(user.id);
+        if (!r.ok) return i.reply(ephemeral(`You can be blessed again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        return i.reply(privateEmbed(note(
+          `For ${BLESS_MS / 60_000} minutes (until <t:${Math.ceil(r.until / 1000)}:t>) your fishing pays double ` +
+          `and stealing works ${BLESSED_STEAL_PERCENT}% of the time instead of ${STEAL_PERCENT}%.`,
+        ).setTitle('✨ You are blessed')));
+      }
+      case 'steal': {
+        const player = i.options.getUser('player', true);
+        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
+        if (player.id === user.id) return i.reply(ephemeral('You cannot steal from yourself.'));
+        const r = store.steal(user.id, player.id);
+        if (r.status === 'poorVictim') {
+          return i.reply(ephemeral(`<@${player.id}> has less than ${STEAL_MINIMUM} coins in their wallet.`));
+        }
+        if (r.status === 'poorThief') {
+          return i.reply(ephemeral(`You need at least ${STEAL_MINIMUM} coins in your wallet to try.`));
+        }
+        if (r.status === 'wait') {
+          return i.reply(ephemeral(`Lie low. You can steal again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        }
+        const stole = r.status === 'stole';
+        return i.reply({
+          embeds: [note(
+            (stole
+              ? `<@${user.id}> stole **${coins(r.amount)}** coins from <@${player.id}>.`
+              : `<@${user.id}> was caught and paid <@${player.id}> **${coins(r.amount)}** coins.`) +
+            `\nWallet: **${coins(r.balance)}**`,
+            stole ? GREEN : RED,
+          ).setTitle(stole ? '🥷 Clean getaway' : '🚨 Caught')],
+          allowedMentions: { parse: [] },
+        });
+      }
       case 'give': {
         const player = i.options.getUser('player', true);
         if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
@@ -375,7 +429,10 @@ export function createBot(store, {
         return i.reply(privateEmbed(note(
           `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +
           'Pick one symbol and the dice spin. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
-          'If it does not show, you lose that bet. Coins are for fun only and have no money value.',
+          'If it does not show, you lose that bet. ' +
+          `The dice are weighted: your symbol shows ${WIN_PERCENT}% of the time.\n` +
+          `Earn more with fishing and stealing. Coins in your bank cannot be stolen. A blessing (every ${BLESS_WAIT_MS / 3_600_000} hour) helps both.\n` +
+          'Coins are for fun only and have no money value.',
         )));
     }
   }

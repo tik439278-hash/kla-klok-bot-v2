@@ -20,3 +20,15 @@ export function payout(symbol, amount, dice) {
   const matches = dice.filter((d) => d === symbol).length;
   return matches ? amount * (matches + 1) : 0;
 }
+
+export const WIN_PERCENT = 45;
+
+// The game's dice for a bet on `symbol`: it shows on at least one of them WIN_PERCENT of the time.
+// Fair dice would be about 42%.
+export function rollFor(symbol, random = randomInt) {
+  const win = random(100) < WIN_PERCENT;
+  let dice;
+  do dice = rollDice(random);
+  while (dice.includes(symbol) !== win);
+  return dice;
+}

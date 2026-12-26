@@ -69,6 +69,9 @@ const HELP = [
   ['kadd @player 500', '/addmoney', 'Give coins (administrators)'],
   ['kdep 500', '/deposit', 'Move coins into your bank'],
   ['kwith 500', '/withdraw', 'Take coins out of your bank'],
+  ['ksteal @player', '/steal', "Try to rob a player's wallet"],
+  ['kfish', '/fish', 'Fish for coins, once a minute'],
+  ['kbless', '/bless', 'Better fishing and stealing for 10 minutes'],
 ];
 const rows = HELP.map(([text, slash, what], n) => {
   const y = 250 + n * 92;
@@ -77,8 +80,8 @@ const rows = HELP.map(([text, slash, what], n) => {
     <text x="754" y="${y + 34}" font-size="24" text-anchor="end" fill="#8a5a10">${slash}</text>
     <text x="46" y="${y + 65}" font-size="22" fill="${INK}">${what}</text>`;
 }).join('');
-const help = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1188" font-family="DejaVu Sans, sans-serif">
-  <rect width="800" height="1188" rx="24" fill="#2b1b12"/>
+const help = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1464" font-family="DejaVu Sans, sans-serif">
+  <rect width="800" height="1464" rx="24" fill="#2b1b12"/>
   <text x="400" y="66" font-size="40" font-weight="bold" text-anchor="middle" fill="#e0a526">Kla Klok commands</text>
   ${rows}
 </svg>`;
