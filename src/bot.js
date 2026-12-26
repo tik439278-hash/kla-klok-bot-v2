@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, InteractionContextType, LabelBuilder,
-  MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
+  MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -8,9 +8,8 @@ import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { leaderboardImage } from './leaderboard.js';
 import { parsePrefix } from './prefix.js';
-import { DAILY_AMOUNT } from './store.js';
+import { DAILY_AMOUNT, MAX_COINS } from './store.js';
 
-const MAX_GRANT = 1_000_000;
 const GIVEAWAY_MINUTES = 5;
 const MAX_GIVEAWAY_MINUTES = 1440;
 // Redraw with `node scripts/draw.mjs` when the commands change.
@@ -28,11 +27,11 @@ export const commands = [
 );
 
 commands.push(
-  new SlashCommandBuilder().setName('addmoney').setDescription('Bot owner only: give coins to a player')
+  new SlashCommandBuilder().setName('addmoney').setDescription('Administrators: give coins to a player')
     .setContexts(InteractionContextType.Guild)
     .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
     .addIntegerOption((o) => o.setName('amount').setDescription('How many coins')
-      .setMinValue(1).setMaxValue(MAX_GRANT).setRequired(true))
+      .setMinValue(1).setRequired(true))
     .toJSON(),
   new SlashCommandBuilder().setName('give').setDescription('Give some of your coins to a player')
     .setContexts(InteractionContextType.Guild)
@@ -45,11 +44,15 @@ commands.push(
     .addIntegerOption((o) => o.setName('minutes').setDescription(`How long people can join (default ${GIVEAWAY_MINUTES})`)
       .setMinValue(1).setMaxValue(MAX_GIVEAWAY_MINUTES))
     .toJSON(),
+  ...[['deposit', 'Move coins into your bank'], ['withdraw', 'Take coins out of your bank']].map(([name, description]) =>
+    new SlashCommandBuilder().setName(name).setDescription(description)
+      .setContexts(InteractionContextType.Guild)
+      .addIntegerOption((o) => o.setName('amount').setDescription('How many coins').setMinValue(1).setRequired(true))
+      .toJSON()),
 );
 
 const button = (id, text, style = ButtonStyle.Secondary) =>
   new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
-const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 
 const coins = (n) => n.toLocaleString('en-US');
 const QUOTES = [
@@ -64,6 +67,12 @@ const QUOTES = [
 const inspire = () => QUOTES[Math.floor(Math.random() * QUOTES.length)];
 // A private reply holding one classic embed.
 const privateEmbed = (embed) => ({ embeds: [embed], flags: MessageFlags.Ephemeral });
+const GOLD = 0xe0a526;
+const GREEN = 0x3ba55d;
+const RED = 0xd9443a;
+const note = (description, color = GOLD) => new EmbedBuilder().setColor(color).setDescription(description);
+// A refusal or hint only the player sees.
+const ephemeral = (description) => privateEmbed(note(description, RED));
 
 // A card is Discord's "container": it looks like an embed but can hold buttons and pictures.
 const card = () => new ContainerBuilder().setAccentColor(0xe0a526);
@@ -113,7 +122,7 @@ export function createBot(store, {
           .setDescription(`You have ${balance} coins.`)
           .setTextInputComponent(
             new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short)
-              .setPlaceholder('For example 100').setMaxLength(12).setRequired(true),
+              .setPlaceholder('For example 100').setMaxLength(21).setRequired(true),
           ),
       );
   }
@@ -233,7 +242,8 @@ export function createBot(store, {
     await g.message.edit(giveawayCard(g, result)).catch(console.error);
     if (winner) {
       await g.message.reply({
-        content: `🎉 <@${winner}>, you won **${coins(g.prize)}** coins from <@${g.host}>.`,
+        content: `<@${winner}>`, // only plain text pings; mentions inside an embed don't
+        embeds: [note(`🎉 <@${winner}>, you won **${coins(g.prize)}** coins from <@${g.host}>.`, GREEN)],
         allowedMentions: { users: [winner] },
       }).catch(console.error);
     }
@@ -268,12 +278,16 @@ export function createBot(store, {
       }
       case 'balance': {
         const { balance, won, lost } = store.totals(user.id);
+        const bank = store.bank(user.id);
         const net = won - lost;
         return i.reply(privateEmbed(new EmbedBuilder()
           .setTitle('💰 Your balance')
           .setColor(net < 0 ? 0xd9443a : 0xe0a526)
-          .setDescription(`<@${user.id}>, you have **${coins(balance)}** coins.`)
+          .setDescription(`<@${user.id}>, here are your coins.`)
           .addFields(
+            { name: '👛 Wallet', value: coins(balance), inline: true },
+            { name: '🏦 Bank', value: coins(bank), inline: true },
+            { name: 'Total', value: coins(balance + bank), inline: true },
             { name: '📈 Won', value: `+${coins(won)}`, inline: true },
             { name: '📉 Lost', value: `-${coins(lost)}`, inline: true },
             { name: 'Overall', value: `${net > 0 ? '+' : ''}${coins(net)}`, inline: true },
@@ -288,16 +302,37 @@ export function createBot(store, {
         return i.reply(privateEmbed(embed.setTitle(r.claimed ? '🌅 A new day, a new chance' : '⏳ Your next reward is on its way')));
       }
       case 'addmoney': {
-        // Coins count in every server, so a server admin must not be able to make them.
-        if (!isOwner(user.id)) return i.reply(ephemeral('Only the bot owner can add coins.'));
+        if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator) && !isOwner(user.id)) {
+          return i.reply(ephemeral('Only server administrators can add coins.'));
+        }
         const player = i.options.getUser('player', true);
         if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
         const amount = i.options.getInteger('amount', true);
+        if (amount > MAX_COINS - store.balance(player.id) - store.bank(player.id)) {
+          return i.reply(ephemeral(`A player can hold at most ${coins(MAX_COINS)} coins.`));
+        }
         const balance = store.addCoins(player.id, amount);
         return i.reply({
-          content: `<@${user.id}> gave <@${player.id}> **${amount}** coins. Balance: **${balance}**.`,
+          embeds: [note(`<@${user.id}> gave <@${player.id}> **${coins(amount)}** coins.\nBalance: **${coins(balance)}**`, GREEN)
+            .setTitle('💵 Coins added')],
           allowedMentions: { parse: [] },
         });
+      }
+      case 'deposit':
+      case 'withdraw': {
+        const deposit = i.commandName === 'deposit';
+        const amount = i.options.getInteger('amount', true);
+        if (!store[i.commandName](user.id, amount)) {
+          return i.reply(ephemeral(deposit
+            ? `Not enough coins. Your wallet has ${coins(store.balance(user.id))}.`
+            : `Not enough coins. Your bank has ${coins(store.bank(user.id))}.`));
+        }
+        return i.reply(privateEmbed(note(
+          `<@${user.id}> ${deposit ? 'deposited' : 'withdrew'} **${coins(amount)}** coins.`, GREEN,
+        ).setTitle(deposit ? '🏦 Deposited' : '👛 Withdrawn').addFields(
+          { name: '👛 Wallet', value: coins(store.balance(user.id)), inline: true },
+          { name: '🏦 Bank', value: coins(store.bank(user.id)), inline: true },
+        )));
       }
       case 'give': {
         const player = i.options.getUser('player', true);
@@ -317,7 +352,7 @@ export function createBot(store, {
         return startGiveaway(i);
       case 'leaderboard': {
         const top = store.leaderboard();
-        if (!top.length) return i.reply({ content: 'No players yet.' });
+        if (!top.length) return i.reply({ embeds: [note('No players yet.')] });
         // Looking up names can take longer than the 3 seconds Discord allows for a first answer.
         await i.deferReply?.();
         const players = await Promise.all(top.map(async ({ user: id, balance }) => {
@@ -337,11 +372,11 @@ export function createBot(store, {
           [{ attachment: HELP_IMAGE, name: 'help.png' }],
         ));
       case 'rules':
-        return i.reply(ephemeral(
+        return i.reply(privateEmbed(note(
           `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +
           'Pick one symbol and the dice spin. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
           'If it does not show, you lose that bet. Coins are for fun only and have no money value.',
-        ));
+        )));
     }
   }
 
@@ -363,7 +398,7 @@ export function createBot(store, {
     if (refusal) return i.reply(refusal);
     const typed = i.fields.getTextInputValue('amount').replace(/[\s,]/g, '');
     const amount = Number(typed);
-    if (!/^\d+$/.test(typed) || amount < 1) return i.reply(ephemeral('Type a whole number of coins, like 100.'));
+    if (!/^\d+$/.test(typed) || !Number.isSafeInteger(amount) || amount < 1) return i.reply(ephemeral('Type a whole number of coins, like 100.'));
     return play(i, round, symbol, amount);
   }
 
@@ -383,6 +418,7 @@ export function createBot(store, {
       id: message.id,
       guildId: message.guildId,
       guild: message.guild,
+      memberPermissions: message.member?.permissions,
       client: message.client,
       channelId: message.channelId,
       user: message.author,
@@ -401,9 +437,6 @@ export function createBot(store, {
     if (!command) return;
     const i = fromMessage(message, command);
     if (command.usage) return i.reply(ephemeral(command.usage));
-    if (command.name === 'addmoney' && command.amount > MAX_GRANT) {
-      return i.reply(ephemeral(`You can add up to ${MAX_GRANT} coins at a time.`));
-    }
     if (command.player) {
       if (!i.options.getUser()) return i.reply(ephemeral('I could not find that player.'));
     }

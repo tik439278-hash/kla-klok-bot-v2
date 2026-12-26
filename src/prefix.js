@@ -1,12 +1,14 @@
 // Text commands such as `kbal` and `kjak 100`. The slash commands work alongside them.
-const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway' };
-const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give)(?![a-z])(.*)$/is;
-const AMOUNT = /^#?(\d{1,12})$/;
+const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway', dep: 'deposit', deposit: 'deposit', with: 'withdraw', withdraw: 'withdraw' };
+const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give|deposit|dep|withdraw|with)(?![a-z])(.*)$/is;
+const AMOUNT = /^#?(\d{1,16})$/;
 
 export const USAGE = {
   klaklok: 'Use `kjak` or `kjak 100` (your bet per tap).',
   addmoney: 'Use `kadd @player 500`.',
   give: 'Use `kgive @player 500`.',
+  deposit: 'Use `kdep 500`.',
+  withdraw: 'Use `kwith 500`.',
   giveaway: 'Use `kgiveaway 500` or `kgiveaway 500 10` (prize, then minutes).',
 };
 
@@ -16,11 +18,18 @@ export function parsePrefix(content) {
   if (!match) return null;
   const name = NAMES[match[1].toLowerCase()];
   const args = match[2].trim().split(/\s+/).filter(Boolean);
+  if (args.some((a) => AMOUNT.test(a) && !Number.isSafeInteger(Number(AMOUNT.exec(a)[1])))) return { usage: 'That number is too big.' };
 
   if (name === 'klaklok') {
     if (args.length === 0) return { name };
     const amount = Number(AMOUNT.exec(args[0])?.[1]);
     return args.length === 1 && amount > 0 ? { name, amount } : { usage: USAGE[name] };
+  }
+  if (name === 'deposit' || name === 'withdraw') {
+    const amount = Number(AMOUNT.exec(args[0] ?? '')?.[1]);
+    if (args.length === 1 && amount > 0) return { name, amount };
+    // "kwith you later" is chat, not a command.
+    return args.length > 1 ? null : { usage: USAGE[name] };
   }
   if (name === 'giveaway') {
     const amount = Number(AMOUNT.exec(args[0] ?? '')?.[1]);

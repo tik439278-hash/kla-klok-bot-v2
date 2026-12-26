@@ -3,6 +3,8 @@ import { payout } from './game.js';
 
 export const START_BALANCE = 1000;
 export const DAILY_AMOUNT = 500;
+// There is no limit on adding coins short of the largest whole number JavaScript counts exactly.
+export const MAX_COINS = Number.MAX_SAFE_INTEGER;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function openStore(path) {
@@ -15,7 +17,8 @@ export function openStore(path) {
       balance INTEGER NOT NULL CHECK (balance >= 0),
       last_daily INTEGER NOT NULL DEFAULT 0,
       won INTEGER NOT NULL DEFAULT 0,
-      lost INTEGER NOT NULL DEFAULT 0
+      lost INTEGER NOT NULL DEFAULT 0,
+      bank INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS bets (
       round TEXT NOT NULL, user TEXT NOT NULL,
@@ -56,13 +59,21 @@ export function openStore(path) {
     });
   }
   createTables();
+  if (!columns('players').includes('bank')) db.exec('ALTER TABLE players ADD COLUMN bank INTEGER NOT NULL DEFAULT 0');
 
   const player = (user) => {
     db.prepare('INSERT OR IGNORE INTO players (user, balance) VALUES (?, ?)').run(user, START_BALANCE);
-    return db.prepare('SELECT balance, last_daily, won, lost FROM players WHERE user = ?').get(user);
+    return db.prepare('SELECT balance, bank, last_daily, won, lost FROM players WHERE user = ?').get(user);
   };
   const credit = (user, amount) =>
-    db.prepare('UPDATE players SET balance = balance + ? WHERE user = ?').run(amount, user);
+    db.prepare(`UPDATE players SET balance = MIN(balance + ?, ${MAX_COINS} - bank) WHERE user = ?`).run(amount, user);
+  // Moves coins from one of the player's two pockets to the other.
+  const move = (user, from, to, amount) =>
+    tx(() => {
+      if (player(user)[from] < amount) return false;
+      db.prepare(`UPDATE players SET ${from} = ${from} - ?, ${to} = ${to} + ? WHERE user = ?`).run(amount, amount, user);
+      return true;
+    });
 
   const refund = (where, ...args) =>
     tx(() => {
@@ -73,6 +84,9 @@ export function openStore(path) {
 
   return {
     balance: (user) => player(user).balance,
+    bank: (user) => player(user).bank,
+    deposit: (user, amount) => move(user, 'balance', 'bank', amount),
+    withdraw: (user, amount) => move(user, 'bank', 'balance', amount),
 
     addCoins: (user, amount) =>
       tx(() => {
@@ -122,7 +136,7 @@ export function openStore(path) {
           const returned = payout(b.symbol, b.amount, dice);
           const net = returned - b.amount;
           credit(b.user, returned);
-          db.prepare('UPDATE players SET won = won + ?, lost = lost + ? WHERE user = ?')
+          db.prepare(`UPDATE players SET won = MIN(won + ?, ${MAX_COINS}), lost = MIN(lost + ?, ${MAX_COINS}) WHERE user = ?`)
             .run(Math.max(net, 0), Math.max(-net, 0), b.user);
           return { user: b.user, symbol: b.symbol, staked: b.amount, returned, net, balance: player(b.user).balance };
         });
@@ -140,7 +154,7 @@ export function openStore(path) {
         return { claimed: true, balance: player(user).balance };
       }),
 
-    leaderboard: () => db.prepare('SELECT user, balance FROM players ORDER BY balance DESC LIMIT 10').all(),
+    leaderboard: () => db.prepare('SELECT user, balance + bank AS balance FROM players ORDER BY balance + bank DESC LIMIT 10').all(),
 
     close: () => db.close(),
   };

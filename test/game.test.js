@@ -16,7 +16,7 @@ test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['fish', 'fish', 'crab']), 30);
   assert.equal(payout('fish', 10, ['fish', 'fish', 'fish']), 40);
   assert.equal(rollDice().length, 3);
-  assert.equal(commands.length, 8);
+  assert.equal(commands.length, 10);
 });
 
 function fake(user, extra) {
@@ -47,11 +47,11 @@ test('picking a symbol spins and pays at once', async () => {
     return i.sent[0];
   };
   const submit = (amount) => press('a', { isModalSubmit: () => true, fields: { getTextInputValue: () => amount } });
-  assert.match((await press('b')).content, /<@a>'s table/);
+  assert.match((await press('b')).embeds[0].description, /<@a>'s table/);
   assert.equal((await press('a')).custom_id, 'kk:r1:bet:tiger'); // asks for the amount
-  assert.match((await submit('lots')).content, /whole number/);
-  assert.match((await submit('-5')).content, /whole number/);
-  assert.match((await submit('5000')).content, /Not enough/);
+  assert.match((await submit('lots')).embeds[0].description, /whole number/);
+  assert.match((await submit('-5')).embeds[0].description, /whole number/);
+  assert.match((await submit('5000')).embeds[0].description, /Not enough/);
   await submit(' 100 ');
 
   assert.deepEqual(store.totals('a'), { balance: 1200, won: 200, lost: 0 });
@@ -59,7 +59,7 @@ test('picking a symbol spins and pays at once', async () => {
   const result = JSON.stringify(open.sent.at(-1).components);
   assert.match(result, /won \*\*200\*\* coins/);
   assert.equal(open.sent.at(-1).files[0].name, 'dice.png');
-  assert.match((await press('a')).content, /closed/);
+  assert.match((await press('a')).embeds[0].description, /closed/);
 });
 
 test('uploads symbol pictures once and puts them on the buttons', async () => {
@@ -90,21 +90,24 @@ test('uploads symbol pictures once and puts them on the buttons', async () => {
   bot.shutdown();
 });
 
-test('only the bot owner can add coins', async () => {
+test('administrators and the bot owner can add coins', async () => {
   const store = openStore(':memory:');
   const bot = createBot(store, { isOwner: (id) => id === 'boss' });
-  const add = async (user) => {
+  const add = async (user, amount = 250, admin = false) => {
     const i = fake(user, {
       commandName: 'addmoney',
-      options: { getUser: () => ({ id: 'p' }), getInteger: () => 250 },
+      memberPermissions: { has: () => admin },
+      options: { getUser: () => ({ id: 'p' }), getInteger: () => amount },
     });
     await bot.handle(i);
-    return i.sent[0].content;
+    return i.sent[0].embeds[0].description;
   };
-  assert.match(await add('a'), /Only the bot owner/);
+  assert.match(await add('a'), /Only server administrators/);
   assert.equal(store.balance('p'), 1000);
-  assert.match(await add('boss'), /1250/);
-  assert.equal(store.balance('p'), 1250);
+  assert.match(await add('boss'), /1,250/);
+  assert.match(await add('mod', 5_000_000_000, true), /5,000,001,250/);
+  assert.match(await add('mod', Number.MAX_SAFE_INTEGER, true), /at most/);
+  assert.equal(store.balance('p'), 5_000_001_250);
 });
 
 test('k text commands', async () => {
@@ -130,8 +133,8 @@ test('k text commands', async () => {
   assert.match(await say('kdaily'), /Come back/);
   assert.match(await say('khelp'), /attachment:\/\/help\.png/);
   assert.match(await say('ktop'), /attachment:\/\/top\.png/);
-  assert.match(await say('kadd <@42> 500'), /Only the bot owner/);
-  assert.match(await say('kadd <@42> 500', { user: 'boss' }), /1500/);
+  assert.match(await say('kadd <@42> 500'), /Only server administrators/);
+  assert.match(await say('kadd <@42> 500', { user: 'boss' }), /1,500/);
   assert.match(await say('kadd 500', { user: 'boss' }), /Use `kadd/);
   assert.match(await say('kjak abc'), /Use `kjak/);
 
@@ -238,4 +241,23 @@ test('rejects overdraft, refunds on shutdown, daily once a day', async () => {
   const now = Date.now();
   assert.equal(store.daily('u', now).balance, 1500);
   assert.equal(store.daily('u', now + 1000).claimed, false);
+});
+
+test('bank: deposit and withdraw with k commands, counted on the leaderboard', async () => {
+  const store = openStore(':memory:');
+  const a = chat(createBot(store), '7');
+  await a.say('kdep 600');
+  assert.deepEqual([store.balance('7'), store.bank('7')], [400, 600]);
+  await a.say('kdep 500');
+  assert.match(a.sent.at(-1), /Not enough/);
+  await a.say('kwithdraw 100');
+  assert.deepEqual([store.balance('7'), store.bank('7')], [500, 500]);
+  await a.say('kwith 501');
+  assert.match(a.sent.at(-1), /Not enough/);
+  await a.say('kbal');
+  assert.match(a.sent.at(-1), /Bank.*500.*Total.*1,000/);
+  assert.equal(store.leaderboard()[0].balance, 1000);
+  const before = a.sent.length;
+  await a.say('kwith you later');
+  assert.equal(a.sent.length, before);
 });
